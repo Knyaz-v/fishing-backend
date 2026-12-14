@@ -4,6 +4,7 @@ import com.fishing.backend.catches.CatchEntity;
 import com.fishing.backend.catches.CatchRepository;
 import com.fishing.backend.photo.dto.PhotoDownload;
 import com.fishing.backend.photo.dto.PhotoResponse;
+import com.fishing.backend.waterbody.WaterBodyRepository;
 import com.fishing.backend.weather.WeatherService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -26,6 +27,7 @@ public class PhotoService {
     private final ExifExtractor exifExtractor;
     private final ExifCleaner exifCleaner;
     private final WeatherService weatherService;
+    private final WaterBodyRepository waterBodyRepo;
 
     // Максимальный размер файла (5 МБ)
     private static final long MAX_FILE_SIZE = 5 * 1024 * 1024;
@@ -67,6 +69,14 @@ public class PhotoService {
         }
         if (exifData.location() != null) {
             catchEntity.setLocation(exifData.location());
+        }
+
+        // 4.1. Если есть координаты — ищем ближайший водоём
+        if (exifData.location() != null && catchEntity.getWaterBodyId() == null) {
+            double lat = exifData.location().getY();
+            double lon = exifData.location().getX();
+            waterBodyRepo.findNearestPublished(lat, lon)
+                    .ifPresent(waterBody -> catchEntity.setWaterBodyId(waterBody.getId()));
         }
 
         // 5. Сохраняем улов в БД
