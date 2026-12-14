@@ -8,6 +8,10 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -16,7 +20,6 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -67,16 +70,19 @@ public class PhotoController {
     }
 
     @GetMapping
-    @Operation(summary = "Получить список фото улова", description = "Возвращает список метаданных фото (без координат).")
+    @Operation(summary = "Получить список фото улова", description = "Возвращает список метаданных фото (без координат). Поддерживает пагинацию.")
     @ApiResponse(responseCode = "200", description = "Список фото")
     @ApiResponse(responseCode = "403", description = "Нет прав на просмотр")
     @ApiResponse(responseCode = "404", description = "Улов не найден")
-    public List<PhotoResponse> getPhotos(
+    public Page<PhotoResponse> getPhotos(
             @Parameter(description = "UUID улова", example = "123e4567-e89b-12d3-a456-426614174000")
             @PathVariable UUID catchId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
             @AuthenticationPrincipal Jwt jwt) {
         UUID userId = UUID.fromString(Objects.requireNonNull(jwt.getSubject()));
-        return photoService.getPhotosByCatchId(catchId, userId);
+        Pageable pageable = PageRequest.of(page, size, Sort.by("sortOrder").ascending());
+        return photoService.getPhotosByCatchId(catchId, userId, pageable);
     }
 
     @DeleteMapping("/{photoId}")

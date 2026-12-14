@@ -7,6 +7,8 @@ import com.fishing.backend.photo.dto.PhotoResponse;
 import com.fishing.backend.waterbody.WaterBodyRepository;
 import com.fishing.backend.weather.WeatherService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -161,7 +163,7 @@ public class PhotoService {
     }
 
     @Transactional(readOnly = true)
-    public List<PhotoResponse> getPhotosByCatchId(UUID catchId, UUID userId) {
+    public Page<PhotoResponse> getPhotosByCatchId(UUID catchId, UUID userId, Pageable pageable) {
         // 1. Проверяем, что улов существует
         CatchEntity catchEntity = catchRepo.findById(catchId)
                 .orElseThrow(() -> new ResponseStatusException(
@@ -175,9 +177,8 @@ public class PhotoService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Access denied");
         }
 
-        // 3. Возвращаем список фото в порядке sortOrder
-        return catchPhotoRepo.findByCatchIdOrderBySortOrderAsc(catchId)
-                .stream()
+        // 3. Возвращаем страницу фото в порядке sortOrder
+        return catchPhotoRepo.findByCatchId(catchId, pageable)
                 .map(entity -> new PhotoResponse(
                         entity.getId(),
                         entity.getStorageKey(),
@@ -185,8 +186,7 @@ public class PhotoService {
                         entity.getSizeBytes(),
                         entity.getWidth(),
                         entity.getHeight()
-                ))
-                .toList();
+                ));
     }
 
     @Transactional
