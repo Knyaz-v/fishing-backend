@@ -15,4 +15,7 @@ public interface WeatherService {
 
     // Возвращает актуальный планетарный Kp-индекс или null, если данные недоступны
     Double getCurrentKpIndex();
+
+    // Возвращает снимок погоды на момент caughtAt
+    String getWeatherSnapshotAtTime(double lat, double lon, LocalDateTime dateTime);
 }

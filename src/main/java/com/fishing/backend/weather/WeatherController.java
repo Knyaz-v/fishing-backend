@@ -16,8 +16,12 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.format.TextStyle;
 import java.util.*;
 
+import static com.fishing.backend.weather.WeatherUtils.weatherCodeToDescription;
+import static com.fishing.backend.weather.WeatherUtils.windDirectionToText;
 import static org.springframework.util.StringUtils.capitalize;
 
 @RestController
@@ -25,6 +29,13 @@ import static org.springframework.util.StringUtils.capitalize;
 @RequiredArgsConstructor
 @Tag(name = "Погода", description = "Прогноз погоды для водоёма")
 public class WeatherController {
+
+    private static final Locale RU_LOCALE = Locale.of("ru");
+    private static final DateTimeFormatter DAY_MONTH_FORMATTER = DateTimeFormatter.ofPattern("d MMMM", RU_LOCALE);
+
+    // Порядок частей суток в ответе: утро 06–11, день 12–17, вечер 18–23, ночь 00–05
+    private static final String[] PART_NAMES = {"Утром", "Днём", "Вечером", "Ночью"};
+    private static final int[][] PART_RANGES = {{6, 12}, {12, 18}, {18, 24}, {0, 6}};
 
     private final WeatherService weatherService;
     private final WaterBodyRepository waterBodyRepo;
@@ -98,10 +109,7 @@ public class WeatherController {
 
         List<WeatherForecastResponse.DayForecast> days = new ArrayList<>();
         LocalDate currentDate = null;
-        Map<Integer, WeatherForecastResponse.DailyPart> partsMap = new LinkedHashMap<>();
-        String[] partNames = {"Утром", "Днём", "Вечером", "Ночью"};
-        // Интервалы часов для частей суток: утро 06–11, день 12–17, вечер 18–23, ночь 00–05
-        int[][] ranges = {{6, 12}, {12, 18}, {18, 24}, {0, 6}};
+        Map<Integer, PartAccumulator> accumulators = new HashMap<>();
 
         for (int i = 0; i < times.size(); i++) {
             // Формат времени от Open-Meteo — ISO-строка вида YYYY-MM-DDTHH:mm
@@ -110,40 +118,51 @@ public class WeatherController {
 
             // При переходе на новый день сохраняем накопленные части суток предыдущего дня
             if (currentDate == null || !d.equals(currentDate)) {
-                if (currentDate != null && !partsMap.isEmpty()) {
-                    days.add(buildDayForecast(currentDate, today, new ArrayList<>(partsMap.values())));
+                if (currentDate != null && !accumulators.isEmpty()) {
+                    days.add(buildDayForecast(currentDate, today, buildOrderedParts(accumulators, currentDate)));
                 }
                 currentDate = d;
-                // LinkedHashMap сохраняет порядок добавления частей суток по мере обхода часов
-                partsMap = new LinkedHashMap<>();
+                accumulators = new HashMap<>();
             }
+
             int hour = Integer.parseInt(times.get(i).asString().substring(11, 13));
-            for (int p = 0; p < 4; p++) {
-                if (hour >= ranges[p][0] && hour < ranges[p][1]) {
-                    // Берём первый попавшийся час интервала в качестве представителя части суток
-                    if (!partsMap.containsKey(p)) {
-                        // Актуальный Kp имеет смысл только для сегодняшнего дня; для остальных дней оставляем null
-                        Double slotKp = d.equals(today) ? currentKpIndex : null;
-                        partsMap.put(p, new WeatherForecastResponse.DailyPart(
-                                partNames[p],
-                                temps.get(i).asDouble(),
-                                weatherCodeToDescription(codes.get(i).asInt()),
-                                winds.get(i).asDouble(),
-                                windDirectionToText(windDirs.get(i).asInt()),
-                                hums.get(i).asInt(),
-                                pressures.get(i).asInt(),
-                                slotKp
-                        ));
-                    }
+            for (int p = 0; p < PART_RANGES.length; p++) {
+                if (hour >= PART_RANGES[p][0] && hour < PART_RANGES[p][1]) {
+                    accumulators
+                            .computeIfAbsent(p, k -> new PartAccumulator())
+                            .add(
+                                    temps.get(i).asDouble(),
+                                    codes.get(i).asInt(),
+                                    winds.get(i).asDouble(),
+                                    windDirs.get(i).asInt(),
+                                    hums.get(i).asInt(),
+                                    pressures.get(i).asInt()
+                            );
                     break;
                 }
             }
         }
+
         // Сбрасываем в список последний обработанный день после завершения цикла
-        if (currentDate != null && !partsMap.isEmpty()) {
-            days.add(buildDayForecast(currentDate, today, new ArrayList<>(partsMap.values())));
+        if (currentDate != null && !accumulators.isEmpty()) {
+            days.add(buildDayForecast(currentDate, today, buildOrderedParts(accumulators, currentDate)));
         }
         return days;
+    }
+
+    private List<WeatherForecastResponse.DailyPart> buildOrderedParts(
+            Map<Integer, PartAccumulator> accumulators,
+            LocalDate date
+    ) {
+        List<WeatherForecastResponse.DailyPart> parts = new ArrayList<>();
+        // Проходим индексы 0..3 строго в заданном порядке: Утром, Днём, Вечером, Ночью
+        for (int p = 0; p < PART_NAMES.length; p++) {
+            PartAccumulator acc = accumulators.get(p);
+            if (acc != null && acc.count > 0) {
+                parts.add(acc.toDailyPart(PART_NAMES[p], date));
+            }
+        }
+        return parts;
     }
 
     private WeatherForecastResponse.DayForecast buildDayForecast(
@@ -151,58 +170,68 @@ public class WeatherController {
             LocalDate today,
             List<WeatherForecastResponse.DailyPart> parts
     ) {
+        String formattedDate = date.format(DAY_MONTH_FORMATTER);
         String label;
         if (date.equals(today)) {
-            label = "Сегодня, " + date.getDayOfMonth() + " " + date.getMonth().getDisplayName(java.time.format.TextStyle.FULL, Locale.of("ru"));
+            label = "Сегодня, " + formattedDate;
         } else if (date.equals(today.plusDays(1))) {
-            label = "Завтра, " + date.getDayOfMonth() + " " + date.getMonth().getDisplayName(java.time.format.TextStyle.FULL, Locale.of("ru"));
+            label = "Завтра, " + formattedDate;
         } else {
-            String dayName = date.getDayOfWeek().getDisplayName(java.time.format.TextStyle.FULL, Locale.of("ru"));
-            label = capitalize(dayName) + ", " + date.getDayOfMonth() + " " + date.getMonth().getDisplayName(java.time.format.TextStyle.FULL, Locale.of("ru"));
+            String dayName = date.getDayOfWeek().getDisplayName(TextStyle.FULL, RU_LOCALE);
+            label = capitalize(dayName) + ", " + formattedDate;
         }
         return new WeatherForecastResponse.DayForecast(label, date, parts);
     }
 
-    // Преобразует числовые коды погоды WMO (Open-Meteo weather_code) в читаемое описание на русском
-    private String weatherCodeToDescription(int code) {
-        return switch (code) {
-            case 0 -> "Ясно";
-            case 1 -> "Преимущественно ясно";
-            case 2 -> "Переменная облачность";
-            case 3 -> "Пасмурно";
-            case 45 -> "Туман";
-            case 48 -> "Изморозь (туман с образованием инея)";
-            case 51 -> "Слабая морось";
-            case 53 -> "Умеренная морось";
-            case 55 -> "Сильная морось";
-            case 56 -> "Слабая замерзающая морось";
-            case 57 -> "Сильная замерзающая морось";
-            case 61 -> "Небольшой дождь";
-            case 63 -> "Умеренный дождь";
-            case 65 -> "Сильный дождь";
-            case 66 -> "Слабый ледяной дождь";
-            case 67 -> "Сильный ледяной дождь";
-            case 71 -> "Небольшой снегопад";
-            case 73 -> "Умеренный снегопад";
-            case 75 -> "Сильный снегопад";
-            case 77 -> "Снежные зерна";
-            case 80 -> "Небольшой ливневый дождь";
-            case 81 -> "Умеренный ливневый дождь";
-            case 82 -> "Сильный ливневый дождь";
-            case 85 -> "Небольшой ливневый снег";
-            case 86 -> "Сильный ливневый снег";
-            case 95 -> "Гроза";
-            case 96 -> "Гроза с небольшим градом";
-            case 99 -> "Гроза с сильным градом";
-            default -> "Неизвестно";
-        };
-    }
+    private static final class PartAccumulator {
+        private int count;
+        private double tempSum;
+        private double windSum;
+        private double windSinSum;
+        private double windCosSum;
+        private long humSum;
+        private long pressureSum;
+        private final Map<Integer, Integer> codeCounts = new LinkedHashMap<>();
 
-    // Переводит градусы метеорологического направления ветра (откуда дует) в румбы
-    private String windDirectionToText(int degrees) {
-        String[] directions = {"С", "СВ", "В", "ЮВ", "Ю", "ЮЗ", "З", "СЗ"};
-        // Каждый румб занимает сектор в 45 градусов (360 / 8); % 8 замыкает 360° обратно на "С"
-        int idx = (int) Math.round(degrees / 45.0) % 8;
-        return directions[idx];
+        void add(double temp, int code, double windSpeed, int windDirDeg, int humidity, int pressure) {
+            count++;
+            tempSum += temp;
+            windSum += windSpeed;
+            double rad = Math.toRadians(windDirDeg);
+            windSinSum += Math.sin(rad);
+            windCosSum += Math.cos(rad);
+            humSum += humidity;
+            pressureSum += pressure;
+            codeCounts.merge(code, 1, Integer::sum);
+        }
+
+        WeatherForecastResponse.DailyPart toDailyPart(String partName, LocalDate date) {
+            double avgTemp = Math.round((tempSum / count) * 10.0) / 10.0;
+            double avgWind = Math.round((windSum / count) * 10.0) / 10.0;
+            int avgHumidity = (int) Math.round((double) humSum / count);
+            int avgPressure = (int) Math.round((double) pressureSum / count);
+
+            int dominantCode = codeCounts.entrySet().stream()
+                    .max(Map.Entry.comparingByValue())
+                    .map(Map.Entry::getKey)
+                    .orElse(0);
+
+            double meanAngleRad = Math.atan2(windSinSum / count, windCosSum / count);
+            int avgWindDeg = (int) Math.round(Math.toDegrees(meanAngleRad));
+            if (avgWindDeg < 0) {
+                avgWindDeg += 360;
+            }
+
+            return new WeatherForecastResponse.DailyPart(
+                    partName,
+                    avgTemp,
+                    weatherCodeToDescription(dominantCode),
+                    avgWind,
+                    windDirectionToText(avgWindDeg),
+                    avgHumidity,
+                    avgPressure,
+                    null
+            );
+        }
     }
 }
