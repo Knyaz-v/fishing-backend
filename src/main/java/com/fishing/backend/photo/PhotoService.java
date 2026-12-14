@@ -76,9 +76,9 @@ public class PhotoService {
         if (catchEntity.getLocation() != null &&
                 catchEntity.getCaughtAt() != null &&
                 catchEntity.getWeather() == null) {
-            String weatherJson = weatherService.getWeatherSnapshot(
-                    catchEntity.getLocation().getY(), // широта
-                    catchEntity.getLocation().getX(), // долгота
+            String weatherJson = weatherService.getWeatherSnapshotAtTime(
+                    catchEntity.getLocation().getY(),
+                    catchEntity.getLocation().getX(),
                     catchEntity.getCaughtAt()
             );
             if (weatherJson != null) {
