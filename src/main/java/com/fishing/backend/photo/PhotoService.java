@@ -4,8 +4,11 @@ import com.fishing.backend.catches.CatchEntity;
 import com.fishing.backend.catches.CatchRepository;
 import com.fishing.backend.photo.dto.PhotoDownload;
 import com.fishing.backend.photo.dto.PhotoResponse;
+import com.fishing.backend.waterbody.WaterBodyRepository;
 import com.fishing.backend.weather.WeatherService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,6 +29,7 @@ public class PhotoService {
     private final ExifExtractor exifExtractor;
     private final ExifCleaner exifCleaner;
     private final WeatherService weatherService;
+    private final WaterBodyRepository waterBodyRepo;
 
     // Максимальный размер файла (5 МБ)
     private static final long MAX_FILE_SIZE = 5 * 1024 * 1024;
@@ -69,6 +73,14 @@ public class PhotoService {
             catchEntity.setLocation(exifData.location());
         }
 
+        // 4.1. Если есть координаты — ищем ближайший водоём
+        if (exifData.location() != null && catchEntity.getWaterBodyId() == null) {
+            double lat = exifData.location().getY();
+            double lon = exifData.location().getX();
+            waterBodyRepo.findNearestPublished(lat, lon)
+                    .ifPresent(waterBody -> catchEntity.setWaterBodyId(waterBody.getId()));
+        }
+
         // 5. Сохраняем улов в БД
         catchRepo.save(catchEntity);
 
@@ -76,9 +88,9 @@ public class PhotoService {
         if (catchEntity.getLocation() != null &&
                 catchEntity.getCaughtAt() != null &&
                 catchEntity.getWeather() == null) {
-            String weatherJson = weatherService.getWeatherSnapshot(
-                    catchEntity.getLocation().getY(), // широта
-                    catchEntity.getLocation().getX(), // долгота
+            String weatherJson = weatherService.getWeatherSnapshotAtTime(
+                    catchEntity.getLocation().getY(),
+                    catchEntity.getLocation().getX(),
                     catchEntity.getCaughtAt()
             );
             if (weatherJson != null) {
@@ -151,7 +163,7 @@ public class PhotoService {
     }
 
     @Transactional(readOnly = true)
-    public List<PhotoResponse> getPhotosByCatchId(UUID catchId, UUID userId) {
+    public Page<PhotoResponse> getPhotosByCatchId(UUID catchId, UUID userId, Pageable pageable) {
         // 1. Проверяем, что улов существует
         CatchEntity catchEntity = catchRepo.findById(catchId)
                 .orElseThrow(() -> new ResponseStatusException(
@@ -165,9 +177,8 @@ public class PhotoService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Access denied");
         }
 
-        // 3. Возвращаем список фото в порядке sortOrder
-        return catchPhotoRepo.findByCatchIdOrderBySortOrderAsc(catchId)
-                .stream()
+        // 3. Возвращаем страницу фото в порядке sortOrder
+        return catchPhotoRepo.findByCatchId(catchId, pageable)
                 .map(entity -> new PhotoResponse(
                         entity.getId(),
                         entity.getStorageKey(),
@@ -175,8 +186,7 @@ public class PhotoService {
                         entity.getSizeBytes(),
                         entity.getWidth(),
                         entity.getHeight()
-                ))
-                .toList();
+                ));
     }
 
     @Transactional
